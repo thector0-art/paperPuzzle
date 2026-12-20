@@ -128,3 +128,7 @@ table.st th,table.st td{border-bottom:1px solid var(--line);padding:6px;text-ali
   #printSheet{width:auto;min-height:0;padding:0;margin:0;font-size:11pt;page-break-after:avoid;break-inside:avoid;height:280mm;overflow:hidden}
   *{-webkit-print-color-adjust:exact;print-color-adjust:exact}
 }
+
+/* 놀이터 메인으로 가기: 첫 화면(지도)에서만 보여요 */
+a.btn{display:inline-flex;align-items:center;text-decoration:none;white-space:nowrap}
+body:has(#view .map) #btnHome,body:not(:has(#view .map)) #btnMain{display:none}
