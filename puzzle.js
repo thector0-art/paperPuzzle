@@ -97,6 +97,8 @@
     if (kept.length < 3 || flap.length < 3 || Math.abs(area(kept)) < 1e-6 || Math.abs(area(flap)) < 1e-6) return null;
     const refl = flap.map((p) => reflectPt(line, p));
     for (const p of refl) if (!insideConvex(kept, p, 1e-6)) return null; // 종이가 삐져나오면 안 됨
+    // 딱 반으로 포개지지 않으면(남는 쪽이 더 크면) 겹치지 않은 곳이 생겨 펼친 구멍 자리가 실제 종이와 달라진다
+    if (Math.abs(Math.abs(area(kept)) - Math.abs(area(flap))) > 1e-6) return null;
     return { line, kept, flap, reflFlap: refl };
   }
   function computeStates(N, folds) {
@@ -462,7 +464,185 @@
     return out;
   }
 
+  /* ---------- 겹(layer) 모델: 3D 종이와 작품 그림이 함께 쓴다 ----------
+   * layer = {poly:[접힌 좌표], M:[a,b,c,d,e,f], up:bool}  (M: 접힌 좌표 → 처음 종이 좌표)
+   * 아래 겹이 앞, 위 겹이 뒤. 점 변환: x' = a x + c y + e, y' = b x + d y + f
+   */
+  const applyM = (M, p) => [M[0] * p[0] + M[2] * p[1] + M[4], M[1] * p[0] + M[3] * p[1] + M[5]];
+  function mulM(A, B) { // A(B(p))
+    return [A[0] * B[0] + A[2] * B[1], A[1] * B[0] + A[3] * B[1], A[0] * B[2] + A[2] * B[3], A[1] * B[2] + A[3] * B[3],
+      A[0] * B[4] + A[2] * B[5] + A[4], A[1] * B[4] + A[3] * B[5] + A[5]];
+  }
+  function reflectM(L) { const x = L.n[0], y = L.n[1]; return [1 - 2 * x * x, -2 * x * y, -2 * x * y, 1 - 2 * y * y, 2 * L.c * x, 2 * L.c * y]; }
+  const baseLayers = (poly) => [{ poly, M: [1, 0, 0, 1, 0, 0], up: true }];
+  function solid(poly) { return poly.length >= 3 && Math.abs(area(poly)) > 1e-6; }
+  /** 한 번 접기: 움직이지 않는 겹(kept), 움직이는 겹(flap, 접기 전 좌표), 접은 뒤(after) */
+  function foldLayers(layers, L, keep) {
+    const kept = [], flap = [], R = reflectM(L);
+    layers.forEach((l, i) => {
+      const k = clipHalf(l.poly, L, keep), f = clipHalf(l.poly, L, -keep);
+      if (solid(k)) kept.push({ poly: k, M: l.M, up: l.up, z: i });
+      if (solid(f)) flap.push({ poly: f, M: l.M, up: l.up, z: i });
+    });
+    const after = kept.map((l) => ({ poly: l.poly, M: l.M, up: l.up }))
+      .concat(flap.slice().reverse().map((l) => ({ poly: l.poly.map((p) => reflectPt(L, p)), M: mulM(l.M, R), up: !l.up })));
+    return { kept, flap, after };
+  }
+  function layersOf(poly, seq) { return seq.reduce((ls, s) => foldLayers(ls, s.line, s.keep).after, baseLayers(poly)); }
+
+  /* ---------- 눈꽃 공방의 접는 방법 ---------- */
+  function circlePoly(N, k) { const o = []; for (let i = 0; i < k; i++) { const a = (i / k) * 2 * Math.PI; o.push([N / 2 + (N / 2) * Math.cos(a), N / 2 + (N / 2) * Math.sin(a)]); } return o; }
+  const STUDIO = {
+    f2: { name: '2겹', folds: 1 }, f4: { name: '4겹', folds: 2 }, f8: { name: '8겹', folds: 3 }, f12: { name: '눈꽃 12겹', folds: 4 }
+  };
+  function studioSetup(mode, N) {
+    N = N || 8;
+    if (mode === 'f12') {
+      const c = N / 2, thru = (deg) => { const a = (deg * Math.PI) / 180, n = [-Math.sin(a), Math.cos(a)]; return { n, c: n[0] * c + n[1] * c }; };
+      const keepOf = (L, deg) => (side(L, [c + Math.cos((deg * Math.PI) / 180), c + Math.sin((deg * Math.PI) / 180)]) > 0 ? 1 : -1);
+      const mk = (lineDeg, keepDeg) => { const line = thru(lineDeg); return { line, keep: keepOf(line, keepDeg) }; };
+      return { N, base: circlePoly(N, 96), seq: [mk(0, -90), mk(-60, -90), mk(-120, -90), mk(-90, -75)] };
+    }
+    const folds = [{ kind: 'V', keep: 1 }, { kind: 'H', keep: -1 }, { kind: 'D2', keep: 1 }].slice(0, STUDIO[mode].folds);
+    if (mode === 'f8') folds[2] = { kind: 'D1', keep: 1 };
+    let st = computeStates(N, folds);
+    if (!st) { folds[2] = { kind: 'D2', keep: 1 }; st = computeStates(N, folds); }
+    return { N, base: sq(N), seq: st.steps.map((s) => ({ line: s.line, keep: s.keep })) };
+  }
+
+  /* ---------- 그림 완성: 반쪽 그림 ----------
+   * 점은 [가운데 선에서의 거리 0~1, 위(-1)~아래(1)], 가운데 선 위에서 시작해 가운데 선 위에서 끝난다. c=1이면 부드럽게 잇는다. */
+  const PICS = {
+    butterfly: { name: '나비', c: 1, p: [[0, -.42], [.1, -.5], [.4, -.9], [.8, -.95], [.97, -.65], [.85, -.25], [.45, -.02], [.72, .2], [.8, .55], [.55, .82], [.25, .65], [.1, .4], [0, .55]] },
+    heart: { name: '하트', c: 1, p: [[0, -.45], [.12, -.68], [.42, -.84], [.75, -.7], [.88, -.35], [.72, .08], [.35, .52], [0, .88]] },
+    tree: { name: '크리스마스트리', p: [[0, -.95], [.38, -.45], [.2, -.45], [.6, .05], [.36, .05], [.85, .6], [.16, .6], [.16, .92], [0, .92]] },
+    snowman: { name: '눈사람', c: 1, p: [[0, -.95], [.25, -.88], [.36, -.66], [.3, -.42], [.2, -.32], [.42, -.18], [.56, .1], [.52, .34], [.62, .52], [.6, .78], [.4, .94], [0, .95]] },
+    star: { name: '별', p: [[0, -.95], [.23, -.3], [.92, -.28], [.37, .13], [.57, .8], [0, .4]] },
+    house: { name: '집', p: [[0, -.9], [.9, -.1], [.66, -.1], [.66, .85], [.2, .85], [.2, .25], [0, .25]] },
+    crown: { name: '왕관', p: [[0, -.75], [.3, -.05], [.62, -.55], [.66, -.05], [.95, -.4], [.8, .65], [0, .65]] },
+    apple: { name: '사과', c: 1, p: [[0, -.55], [.12, -.66], [.45, -.75], [.78, -.5], [.85, -.05], [.68, .5], [.35, .85], [.1, .82], [0, .74]] },
+    rocket: { name: '로켓', p: [[0, -.98], [.2, -.72], [.3, -.35], [.3, .2], [.65, .6], [.65, .88], [.26, .62], [.16, .62], [.1, .9], [0, .98]] },
+    cat: { name: '고양이', p: [[0, -.42], [.3, -.42], [.72, -.9], [.86, -.15], [.84, .3], [.55, .7], [.2, .84], [0, .84]] },
+    rabbit: { name: '토끼', c: 1, p: [[0, -.02], [.1, -.12], [.14, -.6], [.3, -.96], [.48, -.7], [.4, -.15], [.62, .1], [.7, .45], [.5, .8], [.2, .92], [0, .92]] },
+    vase: { name: '꽃병', c: 1, p: [[0, -.85], [.42, -.85], [.4, -.7], [.24, -.45], [.3, -.2], [.66, .15], [.68, .5], [.42, .88], [.2, .9], [0, .9]] },
+    tulip: { name: '튤립', p: [[0, -.62], [.2, -.4], [.5, -.92], [.52, -.35], [.32, -.02], [.1, .06], [.1, .45], [.5, .05], [.42, .5], [.1, .72], [.1, .95], [0, .95]] },
+    gingerbread: { name: '쿠키 사람', c: 1, p: [[0, -.95], [.28, -.86], [.34, -.58], [.18, -.36], [.5, -.34], [.86, -.3], [.86, -.06], [.5, .02], [.36, .12], [.42, .5], [.58, .8], [.4, .96], [.18, .82], [0, .5]] }
+  };
+  function smoothOpen(p) { // 캣멀-롬
+    const o = [];
+    for (let i = 0; i < p.length - 1; i++) {
+      const a = p[Math.max(0, i - 1)], b = p[i], c = p[i + 1], d = p[Math.min(p.length - 1, i + 2)];
+      for (let k = 0; k < 6; k++) {
+        const t = k / 6, t2 = t * t, t3 = t2 * t;
+        o.push([0, 1].map((q) => 0.5 * (2 * b[q] + (c[q] - a[q]) * t + (2 * a[q] - 5 * b[q] + 4 * c[q] - d[q]) * t2 + (3 * b[q] - a[q] - 3 * c[q] + d[q]) * t3)));
+      }
+    }
+    o.push(p[p.length - 1]);
+    return o.map((q) => [Math.max(0, q[0]), q[1]]);
+  }
+  /** 접힌 종이(가운데 x=N/2, keep 쪽)에 놓은 반쪽 그림 */
+  function picItem(id, N, keep, o) {
+    o = o || {};
+    const d = PICS[id], raw = d.c ? smoothOpen(d.p) : d.p, R = N / 2 * 0.86;
+    let pts = raw.map((p) => [p[0] * R * (o.sx || 1), p[1] * R * (o.flipY ? -1 : 1)]);
+    if (o.inside) { pts = pts.map((p) => [N / 2 - p[0], p[1]]); } // 접힌 쪽과 열린 쪽을 바꾼 흔한 실수
+    return { pts: dedupe(pts.map((p) => [N / 2 + keep * p[0], N / 2 + p[1]])), src: 0, name: 'pic', pic: id };
+  }
+  const PIC_IDS = Object.keys(PICS);
+  /** level 1: 보기 3개, 2: 보기 4개, 3: 거꾸로(어떻게 오려야 하나) */
+  function makePic(level, rng, used) {
+    const N = 8, free = PIC_IDS.filter((p) => !used || !used.has('pic/' + p)), id = rng.pick(free.length ? free : PIC_IDS);
+    const keep = level === 1 ? 1 : rng.pick([1, -1]), folds = [{ kind: 'V', keep }], line = computeStates(N, folds).steps[0].line;
+    const items = [picItem(id, N, keep)], others = rng.shuffle(PIC_IDS.filter((p) => p !== id));
+    const puz = { type: level === 3 ? 'picrev' : 'pic', N, folds, items, pic: id, tags: ['f1', 'pic'], id: 'pic/' + id, minFolds: 1 };
+    const opts = [{ items, correct: true, name: PICS[id].name }];
+    if (level === 3) {
+      opts.push({ items: [picItem(id, N, keep, { inside: true })], why: '접힌 쪽과 열린 쪽이 바뀌었어요. 이렇게 오리면 그림이 둘로 갈라져요.' });
+      opts.push({ items: [picItem(id, N, keep, { flipY: true })], why: '위아래가 뒤집혔어요. 펼쳐도 위아래는 그대로예요.' });
+      opts.push(rng() < 0.6 ? { items: [picItem(id, N, keep, { sx: 0.5 })], why: '너무 홀쭉해요. 펼치면 폭이 딱 2배가 돼요.' }
+        : { items: [picItem(others[0], N, keep)], why: '펼치면 ' + PICS[others[0]].name + ' 모양이 돼요.' });
+    } else {
+      const n = level === 1 ? 2 : 3;
+      for (let i = 0; i < n; i++) opts.push({ items: [picItem(others[i], N, keep)], name: PICS[others[i]].name, why: '이건 ' + PICS[others[i]].name + ' 모양이에요. 접힌 종이의 바깥 테두리를 다시 따라가 봐요.' });
+    }
+    opts.forEach((o) => { if (level !== 3) o.items = unfold(o.items, [line]); });
+    puz.choices = rng.shuffle(opts); puz.correctIndex = puz.choices.findIndex((c) => c.correct);
+    return puz;
+  }
+
+  /* ---------- 구멍 수 맞히기 ---------- */
+  function makeCount(level, rng, used) {
+    for (let t = 0; t < 400; t++) {
+      const n = level === 1 ? 1 : level === 2 ? rng.pick([1, 2, 2]) : rng.pick([2, 3, 3]);
+      const k = level === 1 ? rng.pick([1, 1, 2]) : level === 2 ? rng.pick([1, 2]) : rng.pick([1, 2, 3]);
+      const N = 8, rf = randomFolds(rng, N, n, { kinds: level === 3 ? KINDS : ['V', 'H'] });
+      if (!rf) continue;
+      const nm = level === 3 ? ['circle', 'heart', 'rtri', 'square'] : ['circle', 'heart', 'square'], size = level === 1 ? 1.5 : 0.8;
+      const items = placeItems(rng, rf.st, { stamps: Array.from({ length: k }, () => rng.pick(nm)), size, grid: 0.25 });
+      if (!items) continue;
+      const lines = rf.st.steps.map((s) => s.line), all = unfold(items, lines);
+      // 접는 선이나 종이 끝에 닿은 구멍은 세기 애매하므로 뺀다
+      const inner = items.every((it) => rf.st.final.every((a, i, R) => { const u = unit(a, R[(i + 1) % R.length]); return it.pts.every((p) => Math.abs((p[0] - a[0]) * u[1] - (p[1] - a[1]) * u[0]) > 0.22); }));
+      if (!inner || !all.every((it) => allInside(sq(N), it.pts))) continue;
+      const ans = all.length;
+      const puz = { type: 'count', N, folds: rf.folds, items, answer: ans, minFolds: n, tags: ['f' + n, 'count'] };
+      puz.id = 'count/' + puzzleId(puz);
+      if (used && used.has(puz.id)) continue;
+      const opts = new Set([ans]), cand = rng.shuffle([k, ans / 2, ans * 2, k + n, ans + 1, ans - 1, ans + 2, k * 2 * n].filter((v) => v > 0 && Number.isInteger(v)));
+      for (const v of cand) { if (opts.size >= (level === 1 ? 3 : 4)) break; opts.add(v); }
+      puz.choices = [...opts].sort((a, b) => a - b).map((v) => ({ value: v, label: v + '개', correct: v === ans })); puz.correctIndex = puz.choices.findIndex((c) => c.correct);
+      return puz;
+    }
+    return null;
+  }
+
+  /* ---------- 잘못 접은 곳 찾기 ---------- */
+  function makeWrong(rng, used, count) {
+    const N = 8, n = count || 3;
+    for (let t = 0; t < 600; t++) {
+      const good = randomFolds(rng, N, n, { kinds: KINDS }); if (!good) continue;
+      const k = rng.int(n), alt = rng.pick(KINDS.filter((q) => q !== good.folds[k].kind));
+      const bad = good.folds.map((f, i) => (i === k ? { kind: alt, keep: rng.pick([1, -1]) } : f)), target = creaseSig(N, good.folds), bs = creaseSig(N, bad);
+      if (!bs || bs === target) continue;
+      let only = true; // 다른 곳을 고쳐도 되면 답이 둘이라 버린다
+      for (let j = 0; j < n && only; j++) if (j !== k) for (const kind of KINDS) for (const kp of [1, -1]) if (creaseSig(N, bad.map((f, i) => (i === j ? { kind, keep: kp } : f))) === target) only = false;
+      if (!only) continue;
+      const puz = { type: 'wrong', N, folds: good.folds, badFolds: bad, wrongAt: k, items: [], minFolds: n, tags: ['f' + n, 'wrong'], id: 'wrong/' + target + bs };
+      if (used && used.has(puz.id)) continue;
+      puz.choices = bad.map((f, i) => ({ step: i, correct: i === k })); puz.correctIndex = k;
+      return puz;
+    }
+    return null;
+  }
+
+  /* ---------- 분수와 넓이 ---------- */
+  function makeMeasure(kind, rng, used) {
+    for (let t = 0; t < 300; t++) {
+      const N = 12, n = 2 + rng.int(2), rf = randomFolds(rng, N, n, { kinds: KINDS }); if (!rf) continue;
+      const whole = N * N, part = Math.abs(area(rf.st.final)), parts = Math.round(whole / part);
+      if (Math.abs(whole / part - Math.pow(2, n)) > 1e-6) continue; // 딱 반씩 접힌 것만
+      const items = placeItems(rng, rf.st, { stamps: [rng.pick(['circle', 'rtri', 'heart'])], size: 1.5, grid: 0.25 }); if (!items) continue;
+      const puz = { type: 'measure', qtype: kind, N, folds: rf.folds, items, minFolds: n, tags: ['f' + n, 'measure'] };
+      puz.id = kind + '/' + puzzleId(puz); if (used && used.has(puz.id)) continue;
+      let ans, cand, lab;
+      if (kind === 'frac') {
+        puz.question = '다 접은 종이의 넓이는 처음 종이의 몇 분의 몇일까요?'; ans = parts; cand = [2, 4, 6, 8, 16, 3]; lab = (v) => '1/' + v;
+        puz.explain = `반으로 접을 때마다 넓이가 1/2이 돼요. ${n}번 접었으니 ${Array(n).fill('1/2').join(' × ')} = 1/${parts}이에요.`;
+      } else {
+        const s = rng.pick([10, 12, 20]), h = rng.pick([1, 2, 3, 4]); ans = s * s - h * parts; lab = (v) => v + '㎠';
+        cand = [s * s - h, s * s - h * n, s * s - (h * parts) / 2, s * s - h * parts * 2, s * s + h * parts];
+        puz.question = `한 변이 ${s}cm인 정사각형 색종이예요. 접은 채로 넓이 ${h}㎠짜리 구멍을 1개 뚫었어요. 펼치면 남은 종이의 넓이는?`;
+        puz.explain = `${n}번 접으면 ${parts}겹이라 구멍이 ${parts}개 생겨요. ${s}×${s} − ${h}×${parts} = ${ans}㎠예요.`;
+      }
+      const opts = new Set([ans]); for (const v of rng.shuffle(cand)) { if (opts.size >= 4) break; opts.add(v); }
+      puz.choices = [...opts].sort((a, b) => a - b).map((v) => ({ label: lab(v), correct: v === ans })); puz.correctIndex = puz.choices.findIndex((c) => c.correct);
+      return puz;
+    }
+    return null;
+  }
+
   return {
+    applyM, mulM, reflectM, baseLayers, foldLayers, layersOf, STUDIO, studioSetup, PICS, picItem, makePic, makeCount, makeWrong, makeMeasure,
     KINDS, KIND_NAME, DIR_SHAPES, STAGE1_SLOTS, STAGE2_FOLDS, WHY,
     makeRng, sq, area, bbox, centroid, foldLine, reflectPt, side, clipHalf, insideConvex, pointInPoly,
     applyFold, segmentIn, computeStates, unfoldStages, unfold, creaseSegments, creaseSig,

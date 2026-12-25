@@ -9,10 +9,11 @@
 </head>
 <body>
 <header class="top">
-  <button id="btnHome" class="btn ghost" aria-label="처음으로">🏠</button>
+  <button id="btnHome" class="btn ghost" aria-label="뒤로">←</button>
   <a id="btnMain" class="btn ghost" href="https://thector0-art.github.io/playground/" aria-label="놀이터 메인 화면으로">🏠 메인</a>
   <h1 id="title">종이 펼치기 퍼즐</h1>
   <div id="topInfo" class="topinfo"></div>
+  <button id="btnSound" class="btn ghost" aria-label="소리 끄기">🔊</button>
 </header>
 <main id="view"></main>
 <div id="toast" role="status" aria-live="polite"></div>
@@ -25,6 +26,11 @@
   <div id="printSheet"></div>
 </div>
 <script src="puzzle.js"></script>
+<script src="three.global.js"></script>
+<script src="sound.js"></script>
+<script src="paper3d.js"></script>
+<script src="window.js"></script>
+<script src="studio.js"></script>
 <script src="app.js"></script>
 </body>
 </html>
