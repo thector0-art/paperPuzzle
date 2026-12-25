@@ -141,5 +141,40 @@ t('틀린 유형 가중치가 후보 선택에 반영(편향)', () => {
   for (let s = 0; s < 60; s++) { const r = P.generateRound(1, 1000 + s); r.slice(7).forEach((p) => { if (p.tags.includes('diag')) base++; }); }
   if (!(diag > base)) throw new Error('가중치 효과 없음 ' + diag + ' vs ' + base);
 });
+
+t('겹 모델: 겹마다 되돌린 구멍이 펼치기 계산과 같다', () => {
+  const rng = P.makeRng(5);
+  for (let i = 0; i < 40; i++) {
+    const p = P.makeOne({ stage: 2, slot: i % 10 }, rng); if (!p) continue;
+    const st = P.computeStates(p.N, p.folds), ls = P.layersOf(P.sq(p.N), st.steps);
+    const a = []; ls.forEach((l) => p.items.forEach((it) => a.push({ pts: it.pts.map((q) => P.applyM(l.M, q)) })));
+    const mk = (its) => { let s = ''; for (let j = 0; j < p.N * 4; j++) for (let k = 0; k < p.N * 4; k++) s += its.some((q) => P.pointInPoly(q.pts, (k + 0.437) / 4, (j + 0.571) / 4)) ? 1 : 0; return s; }; // 경계선 위를 피한 점으로 비교
+    if (mk(a) !== mk(P.unfold(p.items, st.steps.map((s) => s.line)))) throw new Error('구멍 자리가 다름 ' + p.id);
+    const sum = ls.reduce((s, l) => s + Math.abs(P.area(l.poly)), 0); if (Math.abs(sum - p.N * p.N) > 1e-6) throw new Error('넓이 ' + sum);
+  }
+});
+t('눈꽃 공방: 2·4·8·12겹이 모두 같은 자리에 포개진다', () => {
+  [['f2', 2], ['f4', 4], ['f8', 8], ['f12', 12]].forEach(([m, n]) => {
+    const s = P.studioSetup(m), ls = P.layersOf(s.base, s.seq); eq(ls.length, n, m);
+    const a0 = Math.abs(P.area(s.base)) / n; ls.forEach((l) => { if (Math.abs(Math.abs(P.area(l.poly)) - a0) > 1e-6) throw new Error(m + ' 겹 넓이'); });
+  });
+});
+t('그림 완성: 단계별 보기 수, 정답 1개, 보기 그림이 모두 다름', () => {
+  const rng = P.makeRng(8);
+  for (let i = 0; i < 90; i++) { const lv = 1 + (i % 3), p = P.makePic(lv, rng); eq(p.choices.length, lv === 1 ? 3 : 4); eq(p.choices.filter((c) => c.correct).length, 1); eq(new Set(p.choices.map((c) => P.maskSig(c.items, p.N, 6))).size, p.choices.length, p.id); }
+});
+t('구멍 수: 답이 겹 수 × 구멍 수, 보기 중복 없음', () => {
+  const rng = P.makeRng(9);
+  for (let i = 0; i < 90; i++) { const lv = 1 + (i % 3), p = P.makeCount(lv, rng); eq(p.answer, p.items.length * Math.pow(2, p.folds.length)); eq(new Set(p.choices.map((c) => c.value)).size, lv === 1 ? 3 : 4); eq(p.choices[p.correctIndex].value, p.answer); }
+});
+t('잘못 접은 곳: 고칠 곳이 딱 하나', () => {
+  const rng = P.makeRng(10), at = [0, 0, 0];
+  for (let i = 0; i < 40; i++) { const p = P.makeWrong(rng, null, 2 + (i % 2)); if (!p) throw new Error('못 만듦'); at[p.wrongAt]++; if (P.creaseSig(p.N, p.folds) === P.creaseSig(p.N, p.badFolds)) throw new Error('같음'); }
+  console.log('      틀린 자리 분포', at.join('/'));
+});
+t('분수·넓이: 보기 4개, 정답 1개', () => {
+  const rng = P.makeRng(11);
+  for (let i = 0; i < 60; i++) { const p = P.makeMeasure(i % 2 ? 'frac' : 'area', rng); eq(new Set(p.choices.map((c) => c.label)).size, 4); eq(p.choices.filter((c) => c.correct).length, 1); }
+});
 console.log('\n' + pass + ' 통과, ' + fail + ' 실패');
 process.exit(fail ? 1 : 0);
