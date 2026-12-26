@@ -225,18 +225,24 @@
   function buildRound(g) {
     const rng = P.makeRng(((Date.now() ^ (Math.random() * 1e9)) >>> 0) || 7), used = new Set(), out = [];
     for (let i = 0; i < g.n; i++) { let p = null; for (let k = 0; k < 10 && !p; k++) p = g.make(i, rng, used); if (!p) throw new Error('문제를 만들 수 없어요'); used.add(p.id); out.push(p); }
-    return out;
+    out.rng = rng; out.used = used; return out;
   }
   function startRound(g) { nextQ({ g, list: buildRound(g), i: 0, stars: 0, right: 0 }); }
+  // 틀리면 같은 단계의 다른 문제로 바꾼다. 맞혀야 다음으로 넘어간다
+  function otherQ(s) {
+    const l = s.list; let p = null; for (let k = 0; k < 10 && !p; k++) p = s.g.make(s.i, l.rng, l.used);
+    if (p) { l.used.add(p.id); l[s.i] = p; } s.retry = true; nextQ(s);
+  }
+  function passQ(s) { s.i++; s.retry = false; nextQ(s); }
   function nextQ(s) { if (s.i >= s.list.length) return summary(s); if (s.g.id === 'make') showMake(s); else showQ(s); }
   const qTitle = (s) => `${s.g.name} ${s.i + 1}/${s.list.length}`;
   const dots = (s) => `<div class="dots">${s.list.map((_, i) => `<i class="${i < s.i ? 'd' : i === s.i ? 'n' : ''}"></i>`).join('')}</div>`;
   function summary(s) {
     const k = me(), next = PATS.find((p) => !k.owned.includes(p.id)); if (next) k.owned.push(next.id); save();
-    screen('sum', '한 판 끝!', `<div class="summary"><h2>${s.right} / ${s.list.length} 문제 성공!</h2><p>이번 판에서 별 <b>★ ${s.stars}</b>개를 모았어요.</p>
+    screen('sum', '한 판 끝!', `<div class="summary"><h2>${s.list.length}문제를 모두 풀었어요!</h2><p>한 번에 맞힌 문제는 <b>${s.right}개</b>예요.</p><p>이번 판에서 별 <b>★ ${s.stars}</b>개를 모았어요.</p>
       ${next ? `<div class="gift"><svg viewBox="0 0 4 4"><rect width="4" height="4" fill="url(#pat-${next.id})"/></svg><div><p>새 색종이를 받았어요</p><b>${next.name}</b><button class="btn" id="bUse">이 색종이로 접기</button></div></div>` : ''}
       <div class="row"><button class="btn primary" id="bAgain">한 판 더</button><button class="btn" id="bRoom">${KIDS[who].name}의 방으로</button></div></div>`);
-    Sound.play('win'); say(`${s.list.length}문제 가운데 ${s.right}문제 성공! 정말 잘했어요.`);
+    Sound.play('win'); say(`${s.list.length}문제를 모두 풀었어요! 정말 잘했어요.`);
     if (next) $('#bUse').onclick = () => { k.pat = next.id; save(); toast('색종이를 바꿨어요'); };
     $('#bAgain').onclick = () => startRound(s.g); $('#bRoom').onclick = room;
   }
@@ -270,7 +276,7 @@
       <div class="choices ${cls}" id="ch">${p.choices.map((c, i) => `<button class="choice" data-i="${i}" aria-label="${esc(c.name || c.label || '보기 ' + (i + 1))}">${choiceHtml(p, c, st)}</button>`).join('')}</div>
       <div class="row small" id="tools">${opened ? '' : '<button class="btn" id="bReplay">다시 보기</button>'}${KIDS[who].read ? '<button class="btn" id="bSay">다시 듣기</button>' : ''}${opened ? '' : '<button class="btn" id="bPrint">인쇄 도안</button>'}</div></div></div>`);
     const S = mkStage($('#sh')), base = P.sq(N), lines = st.steps, all = P.unfold(p.items, lines.map((s) => s.line)), crease = P.creaseSegments(st);
-    let tok = 0, tries = 0, done = false;
+    let tok = 0, done = false;
     async function intro() {
       const m = ++tok, ok = () => m === tok && !S.dead; S.paper(N, base, PAT());
       if (opened) { S.setItems(all, { creases: crease, creaseColor: '#4b3a6e' }); return; }
@@ -285,10 +291,6 @@
       else { S.paper(N, base, PAT()); S.setSeq(lines); if (kind === 'picrev') { if (!(await S.punchAll(p.items)) || !ok()) return; } else S.setItems(p.items); }
       if (!ok()) return; await S.openAll({ creases: crease, creaseColor: kind === 'pic' || kind === 'picrev' ? null : '#e0262f', rings: !!p.items.length && kind !== 'pic' && kind !== 'picrev' });
     }
-    async function tryCut(c) { // 어떻게 오릴까: 고른 대로 오려서 펼쳐 보여 준다
-      const m = ++tok, ok = () => m === tok && !S.dead; S.jobs.clear(); S.paper(N, base, PAT()); S.setSeq(lines);
-      if (!(await S.punchAll(c.items)) || !ok()) return; if (!(await S.openAll({ creases: crease })) || !ok()) return; await S.anim(1500, () => {}); if (!ok()) return; S.paper(N, base, PAT()); S.setSeq(lines);
-    }
     const explain = () => {
       if (kind === 'pic') return `${P.PICS[p.pic].name} 모양이에요! 접은 선 건너편에 똑같은 반쪽이 생겼어요.`;
       if (kind === 'picrev') return '접힌 쪽이 그림의 가운데가 돼요. 그래서 가운데를 접힌 쪽에 두고 반쪽만 오리면 돼요.';
@@ -296,25 +298,16 @@
       if (kind === 'wrong') return `${p.wrongAt + 1}번째는 "${P.KIND_NAME[p.folds[p.wrongAt].kind]}"으로 접었어야 해요. 바르게 접은 모습을 보세요.`;
       if (kind === 'measure') return p.explain;
       if (kind === 'rev') return p.qtype === 'order' ? `정답은 "${p.choices[p.correctIndex].label}". 접을 때마다 겹친 만큼 자국이 늘어나요.` : `다 접으면 ${p.finalShape.name}이 되고, 가장 뾰족한 각은 ${p.finalShape.angle}°예요.`;
-      return p.stage === 'easy' ? '맞았어요! 짝꿍 모양이 건너편에 생겼죠?' : P.WHY.correct;
-    };
-    const hint = (c) => {
-      if (c.why && p.stage !== 'easy') return c.why;
-      if (kind === 'guess') return '접는 선 건너편을 거울처럼 비춰 봐요.';
-      if (kind === 'count') return KIDS[who].read ? '한 번 접으면 두 겹이에요. 두 겹을 한꺼번에 뚫으면 몇 개가 될까요?' : '한 번 접을 때마다 겹이 2배가 돼요. 몇 겹인지 먼저 세어 봐요.';
-      if (kind === 'wrong') return '첫 번째 접기부터 점선 위에 그 선이 있는지 하나씩 맞춰 봐요. 펼친 종이를 반으로 나누는 긴 선이 첫 번째 접기예요.';
-      if (kind === 'measure') return p.qtype === 'frac' ? '반으로 한 번 접으면 넓이가 1/2이에요. 그걸 또 반으로 접으면?' : '먼저 몇 겹인지 세고, 구멍이 모두 몇 개 생기는지 생각해 봐요.';
-      return p.qtype === 'order' ? '끝에서 끝까지 이어진 긴 점선이 첫 번째 접기예요.' : '점선으로 나뉜 가장 작은 조각을 찾아봐요. 그 조각이 다 접은 모양이에요.';
+      return p.stage === 'easy' ? '접은 선 건너편에 짝꿍 모양이 똑같이 생겨요.' : P.WHY.correct;
     };
     function msg(cl, head, text) { $('#msg').innerHTML = `<div class="why ${cl}"><b>${head}</b> ${esc(text)}</div>`; say(head.replace(/[!?]/g, '.') + ' ' + text); $('#side').scrollTop = 0; }
     function answer(i, b) {
-      if (done || b.disabled) return; const c = p.choices[i], ok = i === p.correctIndex; tries++; if (tries === 1) record(p.tags, ok);
-      if (!ok && tries === 1) { b.disabled = true; b.classList.add('wrong'); Sound.play('soft'); msg('hint', '한 번 더!', hint(c)); if (kind === 'picrev') tryCut(c); return; }
+      if (done || b.disabled) return; const c = p.choices[i], ok = i === p.correctIndex, first = !sess.retry; record(p.tags, ok);
       done = true; view.querySelectorAll('.choice').forEach((x) => { x.disabled = true; x.classList.toggle('right', +x.dataset.i === p.correctIndex); if (x === b && !ok) x.classList.add('wrong'); });
-      if (ok) { const n = tries === 1 ? 2 : 1; sess.right++; sess.stars += n; addStars(n); Sound.play('good'); if (p.items.length) addWork({ k: 'p', N, f: p.folds.map((f) => [f.kind, f.keep]), it: X.packItems(p.items), name: p.pic ? P.PICS[p.pic].name : '펼친 종이' }); }
+      if (ok) { const n = first ? 2 : 1; if (first) sess.right++; sess.stars += n; addStars(n); Sound.play('good'); if (p.items.length) addWork({ k: 'p', N, f: p.folds.map((f) => [f.kind, f.keep]), it: X.packItems(p.items), name: p.pic ? P.PICS[p.pic].name : '펼친 종이' }); }
       else Sound.play('soft');
-      msg(ok ? 'good' : 'bad', ok ? (tries === 1 ? '정답이에요! ★★' : '정답이에요! ★') : '아쉬워요.', explain());
-      $('#tools').innerHTML = `<button class="btn primary" id="bNext">${sess.i + 1 >= sess.list.length ? '결과 보기' : '다음 문제'}</button><button class="btn" id="bPrint">인쇄 도안</button>`; $('#bNext').onclick = () => { sess.i++; nextQ(sess); }; $('#bPrint').onclick = () => openPrint(p); reveal();
+      msg(ok ? 'good' : 'bad', ok ? (first ? '정답이에요! ★★' : '정답이에요! ★') : '아쉬워요.', (!ok && c.why && p.stage !== 'easy' ? c.why + ' ' : '') + explain());
+      $('#tools').innerHTML = `<button class="btn primary" id="bNext">${!ok ? '다른 문제 풀기' : sess.i + 1 >= sess.list.length ? '결과 보기' : '다음 문제'}</button><button class="btn" id="bPrint">인쇄 도안</button>`; $('#bNext').onclick = () => (ok ? passQ(sess) : otherQ(sess)); $('#bPrint').onclick = () => openPrint(p); reveal();
     }
     view.querySelectorAll('.choice').forEach((b) => (b.onclick = () => answer(+b.dataset.i, b)));
     if ($('#bReplay')) $('#bReplay').onclick = () => { S.jobs.clear(); intro(); }; if ($('#bSay')) $('#bSay').onclick = () => Sound.say(q); if ($('#bPrint')) $('#bPrint').onclick = () => openPrint(p);
@@ -326,7 +319,7 @@
   const TOOLS = [{ id: 'circle', t: '원' }, { id: 'square', t: '정사각형' }, { id: 'rtri', t: '삼각형' }, { id: 'heart', t: '하트' }, { id: 'corner', t: '모서리 자르기' }, { id: 'notch', t: '가장자리 V자' }];
   function showMake(sess) {
     const p = sess.list[sess.i], N = p.N, easy = !!sess.g.easy, target = P.unfold(p.items, P.computeStates(N, p.folds).steps.map((s) => s.line));
-    const M = { folds: [], items: [], tool: 'circle', rot: 0, busy: false, done: false, tries: 0 }; let st = P.computeStates(N, []);
+    const M = { folds: [], items: [], tool: 'circle', rot: 0, busy: false, done: false }; let st = P.computeStates(N, []);
     const folds = easy ? FOLDBTN.slice(0, 4) : FOLDBTN, tools = easy ? TOOLS.slice(0, 4) : TOOLS;
     const q = easy ? '종이를 끌어서 접고, 톡 눌러서 구멍을 뚫어요. 그림과 똑같이 만들어 봐요!' : `이 모양을 똑같이 만들어 봐요! 적게 접을수록 별이 많아요. (최소 ${p.minFolds}번)`;
     screen('make', qTitle(sess), `<div class="play"><div class="pane"><div class="stagebox grab" id="sh"></div></div><div class="side" id="side"></div></div>`);
@@ -351,8 +344,8 @@
     async function doFold(f, from) { const ns = canFold(f); if (!ns) return; M.busy = true; const ok = await S.fold(ns.steps[ns.steps.length - 1], 700, from); if (!ok) return; M.folds.push({ kind: f.kind, keep: f.keep }); st = ns; M.busy = false; }
     $('#side').onclick = (e) => {
       const b = e.target.closest('button'); if (!b) return;
-      if (b.id === 'bNext') { sess.i++; return nextQ(sess); }
-      if (b.id === 'bRetry') { M.done = M.busy = false; M.folds = []; M.items = []; st = P.computeStates(N, []); S.paper(N, P.sq(N), PAT()); return side(); }
+      if (b.id === 'bNext') return passQ(sess);
+      if (b.id === 'bOther') return otherQ(sess);
       if (M.busy || M.done) return;
       if (b.dataset.f != null) doFold(folds[+b.dataset.f]);
       else if (b.dataset.t || b.id === 'bRot') { if (b.dataset.t) M.tool = b.dataset.t; else M.rot = (M.rot + 1) % 4; Sound.play('tap'); $('#side').querySelectorAll('[data-t]').forEach((x) => { x.classList.toggle('sel', x.dataset.t === M.tool); x.innerHTML = toolIcon(x.dataset.t, M.rot); }); }
@@ -378,12 +371,12 @@
     }
     async function check() {
       if (!M.items.length) return nope('먼저 구멍을 뚫거나 잘라 보세요.');
-      M.busy = M.done = true; M.tries++; const mine = P.unfold(M.items, st.steps.map((s) => s.line)), ok = P.sameResult(mine, target, N); if (M.tries === 1) record(p.tags, ok);
+      M.busy = M.done = true; const mine = P.unfold(M.items, st.steps.map((s) => s.line)), ok = P.sameResult(mine, target, N); record(p.tags, ok);
       $('#tl').remove(); $('#bGo').disabled = true; if (!(await S.openAll({ creases: P.creaseSegments(st), creaseColor: '#e0262f', rings: true }))) return;
-      const stars = ok ? (M.folds.length <= p.minFolds ? 3 : M.folds.length === p.minFolds + 1 ? 2 : 1) : 0, last = sess.i + 1 >= sess.list.length ? '결과 보기' : '다음 문제';
-      if (ok) { sess.right++; sess.stars += stars; addStars(stars); Sound.play('good'); addWork({ k: 'p', N, f: M.folds.map((f) => [f.kind, f.keep]), it: X.packItems(M.items), name: '내가 만든 종이' }); } else Sound.play('soft');
-      const t = ok ? (M.folds.length <= p.minFolds ? '가장 적게 접었어요! 대단해요.' : `${M.folds.length}번 접었어요. ${p.minFolds}번으로도 만들 수 있어요.`) : '구멍은 접는 선 건너편에 거울처럼 뒤집혀 생겨요. 다시 해 볼까요?';
-      $('#side').innerHTML = `${dots(sess)}<div class="cmp"><figure class="${ok ? 'ok' : 'no'}">${paperSvg(N, null, mine, { clip: true })}<figcaption>내가 만든 것</figcaption></figure><figure class="ok">${paperSvg(N, null, target, { clip: true })}<figcaption>목표</figcaption></figure></div><div class="why ${ok ? 'good' : 'hint'}"><b>${ok ? '똑같아요! ' + starsText(stars) : '조금 달라요.'}</b> ${t}</div><div class="row">${ok ? '' : '<button class="btn primary" id="bRetry">다시 해 보기</button>'}<button class="btn ${ok ? 'primary' : ''}" id="bNext">${ok ? last : '넘어가기'}</button></div>`;
+      const stars = ok ? (M.folds.length <= p.minFolds ? 3 : M.folds.length === p.minFolds + 1 ? 2 : 1) : 0, first = !sess.retry, last = sess.i + 1 >= sess.list.length ? '결과 보기' : '다음 문제';
+      if (ok) { if (first) sess.right++; sess.stars += stars; addStars(stars); Sound.play('good'); addWork({ k: 'p', N, f: M.folds.map((f) => [f.kind, f.keep]), it: X.packItems(M.items), name: '내가 만든 종이' }); } else Sound.play('soft');
+      const t = ok ? (M.folds.length <= p.minFolds ? '가장 적게 접었어요! 대단해요.' : `${M.folds.length}번 접었어요. ${p.minFolds}번으로도 만들 수 있어요.`) : '구멍은 접는 선 건너편에 거울처럼 뒤집혀 생겨요. 두 그림을 견주어 보고 다른 문제를 풀어 봐요!';
+      $('#side').innerHTML = `${dots(sess)}<div class="cmp"><figure class="${ok ? 'ok' : 'no'}">${paperSvg(N, null, mine, { clip: true })}<figcaption>내가 만든 것</figcaption></figure><figure class="ok">${paperSvg(N, null, target, { clip: true })}<figcaption>목표</figcaption></figure></div><div class="why ${ok ? 'good' : 'hint'}"><b>${ok ? '똑같아요! ' + starsText(stars) : '조금 달라요.'}</b> ${t}</div><div class="row"><button class="btn primary" id="${ok ? 'bNext' : 'bOther'}">${ok ? last : '다른 문제 풀기'}</button></div>`;
       say((ok ? '똑같아요. ' : '조금 달라요. ') + t);
     }
   }
