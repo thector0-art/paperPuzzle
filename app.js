@@ -36,7 +36,7 @@
   Sound.on = D.sound;
   const say = (t) => { if (who && KIDS[who].read) Sound.say(t); };
   const TAGNAME = { f1: '1번 접기', f2: '2번 접기', f3: '3번 접기', diag: '대각선 접기', dir: '방향 있는 모양', sym: '대칭 모양', cut: '모서리·가장자리 자르기', pic: '그림 완성', count: '구멍 수', wrong: '잘못 접은 곳', measure: '분수와 넓이' };
-  function record(tags, ok) { tags.forEach((t) => { const s = me().stats, r = s[t] || (s[t] = { ok: 0, total: 0 }); r.total++; if (ok) r.ok++; }); save(); }
+  function record(tags, ok) { window.PGPlay?.quiz(ok, 'shape'); tags.forEach((t) => { const s = me().stats, r = s[t] || (s[t] = { ok: 0, total: 0 }); r.total++; if (ok) r.ok++; }); save(); }
   const weightFn = (tag) => { const r = me().stats[tag]; return !r || !r.total ? 1.3 : 1 + 2 * ((r.total - r.ok) / r.total); };
   function addStars(n) { me().stars += n; save(); topInfo(); }
   /** 완성한 종이를 작품 상자에 넣는다 (걸려 있지 않은 오래된 것부터 비운다) */
@@ -138,7 +138,7 @@
       const id = b.dataset.kid, k = D.kids[id], last = k.works.filter((w) => w.k === 's').slice(-1)[0]; let w = last;
       if (!w) w = id === 'siwoo' ? emblem(k.pat, 7) : { k: 'p', N: 8, f: [['V', 1]], it: [P.picItem(id === 'rinwoo' ? 'butterfly' : 'tree', 8, 1).pts], pat: k.pat };
       try { X.paint($('canvas', b), X.workSpec(w)); } catch (e) { /* 그림 없이 */ }
-      b.onclick = () => { who = id; Sound.play('tap'); room(); };
+      b.onclick = () => { who = id; window.PGPlay?.who(id); Sound.play('tap'); room(); };
     });
     const ba = $('#bAdmin'); let tm = 0; const cancel = () => clearTimeout(tm);
     ba.addEventListener('pointerdown', () => { tm = setTimeout(showAdmin, 900); }); ['pointerup', 'pointerleave', 'pointercancel'].forEach((ev) => ba.addEventListener(ev, cancel));
@@ -238,6 +238,7 @@
   const qTitle = (s) => `${s.g.name} ${s.i + 1}/${s.list.length}`;
   const dots = (s) => `<div class="dots">${s.list.map((_, i) => `<i class="${i < s.i ? 'd' : i === s.i ? 'n' : ''}"></i>`).join('')}</div>`;
   function summary(s) {
+    window.PGPlay?.mark(s.list.length + '문제 한 판 끝');
     const k = me(), next = PATS.find((p) => !k.owned.includes(p.id)); if (next) k.owned.push(next.id); save();
     screen('sum', '한 판 끝!', `<div class="summary"><h2>${s.list.length}문제를 모두 풀었어요!</h2><p>한 번에 맞힌 문제는 <b>${s.right}개</b>예요.</p><p>이번 판에서 별 <b>★ ${s.stars}</b>개를 모았어요.</p>
       ${next ? `<div class="gift"><svg viewBox="0 0 4 4"><rect width="4" height="4" fill="url(#pat-${next.id})"/></svg><div><p>새 색종이를 받았어요</p><b>${next.name}</b><button class="btn" id="bUse">이 색종이로 접기</button></div></div>` : ''}
